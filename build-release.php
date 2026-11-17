@@ -86,7 +86,14 @@ foreach ($iterator as $item) {
         continue;
     }
 
+    // 2b. İşletim sistemi artık dosyalarını (.DS_Store, Thumbs.db) ağacın her yerinde atla
+    $baseName = basename($relativePath);
+    if (in_array($baseName, ['.DS_Store', 'Thumbs.db'], true)) {
+        continue;
+    }
+
     // 3. storage/uploads, storage/logs, storage/cache içindeki yerel dosyaları atla (.gitkeep ve .htaccess hariç)
+    // (storage/cache/migrator.lock dahil)
     if (preg_match('#^storage/(uploads|logs|cache)/(.+)$#', $relativePath, $matches)) {
         if (!in_array($matches[2], ['.gitkeep', '.htaccess'], true)) {
             continue;
@@ -102,6 +109,40 @@ foreach ($iterator as $item) {
 }
 
 $zip->close();
+
+// Üretilen ZIP paketinin bütünlüğünü ve zorunlu sistem dosyalarını salt okunur açarak doğrula
+$requiredMarkers = [
+    'index.php',
+    'core/Autoloader.php',
+    'core/Migrator.php',
+    'schema.sql',
+    'config/app.php',
+];
+
+$verifyZip = new ZipArchive();
+if ($verifyZip->open($zipFilePath, ZipArchive::RDONLY) !== true) {
+    if (is_file($zipFilePath)) {
+        unlink($zipFilePath);
+    }
+    fwrite(STDERR, "Hata: Oluşturulan ZIP arşivi doğrulama için açılamadı: {$zipFilePath}\n");
+    exit(1);
+}
+
+$missingMarkers = [];
+foreach ($requiredMarkers as $marker) {
+    if ($verifyZip->locateName($marker) === false) {
+        $missingMarkers[] = $marker;
+    }
+}
+$verifyZip->close();
+
+if (!empty($missingMarkers)) {
+    if (is_file($zipFilePath)) {
+        unlink($zipFilePath);
+    }
+    fwrite(STDERR, "Hata: Dağıtım paketinde zorunlu sistem dosyaları eksik: " . implode(', ', $missingMarkers) . "\n");
+    exit(1);
+}
 
 $sizeKb = round(filesize($zipFilePath) / 1024, 1);
 echo "============================================================\n";

@@ -120,7 +120,12 @@ class InstallController extends Controller
         try {
             // 1. config/database.php dosyasını yaz
             $configPhp = "<?php\n\nreturn " . var_export($dbConfig, true) . ";\n";
-            file_put_contents(BVLOG_ROOT . '/config/database.php', $configPhp);
+            if (file_put_contents(BVLOG_ROOT . '/config/database.php', $configPhp) === false) {
+                throw new \RuntimeException('config/database.php dosyası yazılamadı. Dosya izinlerini kontrol edin.');
+            }
+
+            $appConfig = require BVLOG_ROOT . '/config/app.php';
+            $appVersion = (string) ($appConfig['version'] ?? '1.3.4');
 
             // 2. Şemayı çalıştır
             $pdo = Database::createConnection($dbConfig);
@@ -191,6 +196,8 @@ class InstallController extends Controller
                 'social_email'        => $adminEmail,
                 'cron_token'          => bin2hex(random_bytes(24)),
                 'cron_web_fallback'   => '0',
+                'db_version'          => $appVersion,
+                'db_schema_revision'  => (string) \Core\Migrator::SCHEMA_REVISION,
             ];
 
             $stmtSet = $pdo->prepare('INSERT INTO settings (key_name, value) VALUES (:k, :v) ON DUPLICATE KEY UPDATE value = :v2');
@@ -232,8 +239,8 @@ class InstallController extends Controller
 <p>Yönetim paneline giriş yaparak bu yazıyı düzenleyebilir, anasayfa yerleşimini değiştirebilir veya yeni içerikler üretmeye hemen başlayabilirsiniz.</p>
 HTML;
                 $stmtPost = $pdo->prepare(
-                    'INSERT INTO posts (user_id, category_id, title, slug, summary, content, seo_title, seo_description, is_featured, status, published_at)
-                     VALUES (:uid, :cid, :title, :slug, :sum, :content, :st, :sd, 1, "published", NOW())'
+                    'INSERT INTO posts (user_id, category_id, title, slug, summary, content, reading_minutes, seo_title, seo_description, is_featured, status, published_at)
+                     VALUES (:uid, :cid, :title, :slug, :sum, :content, :rm, :st, :sd, 1, "published", NOW())'
                 );
                 $stmtPost->execute([
                     'uid'     => $userId,
@@ -242,6 +249,7 @@ HTML;
                     'slug'    => 'bvlog-ile-yalin-guvenli-ve-modern-web-yayinciligina-merhaba',
                     'sum'     => 'Ağır framework bağımlılıkları olmadan, yüksek güvenlikli, hızlı ve tamamen okunabilirlik odaklı kişisel yayın sistemi.',
                     'content' => $sampleContent,
+                    'rm'      => reading_time($sampleContent),
                     'st'      => 'Bvlog ile Yalın ve Güvenli Web Yayıncılığı',
                     'sd'      => 'Paylaşımlı hosting uyumlu, güvenli, hızlı ve minimalist kişisel blog, portfolyo ve CV sistemi.',
                 ]);
@@ -297,7 +305,7 @@ HTML;
             // 9. Kurulum Kilidi Oluştur
             $lockData = json_encode([
                 'installed_at' => date('Y-m-d H:i:s'),
-                'version'      => '1.0.0',
+                'version'      => $appVersion,
             ], JSON_PRETTY_PRINT);
             file_put_contents(BVLOG_ROOT . '/storage/installed.lock', $lockData);
 

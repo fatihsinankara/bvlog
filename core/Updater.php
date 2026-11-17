@@ -3,6 +3,7 @@
 namespace Core;
 
 use App\Models\Setting;
+use RuntimeException;
 use Throwable;
 use ZipArchive;
 
@@ -172,11 +173,38 @@ class Updater
         $hasDownload = function_exists('curl_init') || (bool) ini_get('allow_url_fopen');
 
         $rootWritable = is_writable(BVLOG_ROOT);
-        $appWritable = is_writable(BVLOG_ROOT . '/app');
-        $coreWritable = is_writable(BVLOG_ROOT . '/core');
-        $storageWritable = is_writable(BVLOG_ROOT . '/storage');
+        $requiredPaths = [
+            BVLOG_ROOT . '/app',
+            BVLOG_ROOT . '/core',
+            BVLOG_ROOT . '/storage',
+        ];
+        $optionalExistingPaths = [
+            BVLOG_ROOT . '/config',
+            BVLOG_ROOT . '/themes',
+            BVLOG_ROOT . '/plugins',
+            BVLOG_ROOT . '/assets',
+            BVLOG_ROOT . '/schema.sql',
+            BVLOG_ROOT . '/index.php',
+            BVLOG_ROOT . '/cron.php',
+        ];
 
-        $allWritable = $rootWritable && $appWritable && $coreWritable && $storageWritable;
+        $allWritable = $rootWritable;
+        $nonWritableLabels = [];
+        if (!$rootWritable) {
+            $nonWritableLabels[] = 'kök dizin';
+        }
+        foreach ($requiredPaths as $path) {
+            if (!is_writable($path)) {
+                $allWritable = false;
+                $nonWritableLabels[] = basename($path);
+            }
+        }
+        foreach ($optionalExistingPaths as $path) {
+            if (file_exists($path) && !is_writable($path)) {
+                $allWritable = false;
+                $nonWritableLabels[] = basename($path);
+            }
+        }
 
         $errors = [];
         if (!$hasZip) {
@@ -186,7 +214,7 @@ class Updater
             $errors[] = 'PHP cURL veya allow_url_fopen desteği bulunamadı.';
         }
         if (!$allWritable) {
-            $errors[] = 'Kök dizin veya sistem klasörleri (app, core, storage) yazılabilir değil. Dosya izinlerini (chmod) kontrol edin.';
+            $errors[] = 'Kök dizin veya sistem dosya/klasörleri (' . implode(', ', $nonWritableLabels) . ') yazılabilir değil. Dosya izinlerini (chmod) kontrol edin.';
         }
 
         return [
@@ -284,18 +312,32 @@ class Updater
             ];
         }
 
-        $hasFrameworkMarker = false;
+        $hasRootMarker = false;
+        $hasRootFile = false;
+        $topLevelSegments = [];
+        $entries = [];
         $numFiles = $zip->numFiles;
 
         for ($i = 0; $i < $numFiles; $i++) {
             $name = $zip->getNameIndex($i);
             if ($name === false) {
-                continue;
+                $zip->close();
+                @unlink($tempZip);
+                return [
+                    'success' => false,
+                    'error'   => 'Geçersiz güncelleme paketi: Arşiv girişi okunamadı.',
+                ];
             }
             $cleanName = str_replace('\\', '/', $name);
 
-            // Zip Slip (dizin atlama) denetimi
-            if (str_contains($cleanName, '../') || str_starts_with($cleanName, '/')) {
+            // Zip Slip (dizin atlama) ve null bayt denetimi
+            if (
+                str_contains($cleanName, "\0")
+                || str_contains($cleanName, '../')
+                || $cleanName === '..'
+                || str_ends_with($cleanName, '/..')
+                || str_starts_with($cleanName, '/')
+            ) {
                 $zip->close();
                 @unlink($tempZip);
                 return [
@@ -304,8 +346,46 @@ class Updater
                 ];
             }
 
+            if ($cleanName === '' || $cleanName === './') {
+                continue;
+            }
+
             if ($cleanName === 'index.php' || $cleanName === 'core/Autoloader.php') {
-                $hasFrameworkMarker = true;
+                $hasRootMarker = true;
+            }
+
+            $trimmed = rtrim($cleanName, '/');
+            if ($trimmed !== '') {
+                $slashPos = strpos($trimmed, '/');
+                if ($slashPos === false) {
+                    if (!str_ends_with($cleanName, '/')) {
+                        $hasRootFile = true;
+                    }
+                    $topLevelSegments[$trimmed] = true;
+                } else {
+                    $topLevelSegments[substr($trimmed, 0, $slashPos)] = true;
+                }
+            }
+
+            $entries[] = ['raw' => $name, 'clean' => $cleanName];
+        }
+
+        $stripPrefix = '';
+        $hasFrameworkMarker = $hasRootMarker;
+
+        // Tüm girdiler tek bir üst klasör altındaysa (ör. GitHub zipball arşivi), o kapsayıcı öneki kaldır
+        if (!$hasFrameworkMarker && !$hasRootFile && count($topLevelSegments) === 1) {
+            $wrapperDir = (string) array_key_first($topLevelSegments);
+            $candidatePrefix = $wrapperDir . '/';
+            foreach ($entries as $entry) {
+                if (
+                    $entry['clean'] === $candidatePrefix . 'index.php'
+                    || $entry['clean'] === $candidatePrefix . 'core/Autoloader.php'
+                ) {
+                    $stripPrefix = $candidatePrefix;
+                    $hasFrameworkMarker = true;
+                    break;
+                }
             }
         }
 
@@ -330,13 +410,18 @@ class Updater
         $updatedFilesCount = 0;
 
         try {
-            for ($i = 0; $i < $numFiles; $i++) {
-                $entryName = $zip->getNameIndex($i);
-                if ($entryName === false) {
-                    continue;
+            foreach ($entries as $entry) {
+                $entryName = $entry['raw'];
+                $normalized = $entry['clean'];
+
+                if ($stripPrefix !== '') {
+                    if (!str_starts_with($normalized, $stripPrefix)) {
+                        continue;
+                    }
+                    $normalized = substr($normalized, strlen($stripPrefix));
                 }
 
-                $normalized = ltrim(str_replace('\\', '/', $entryName), '/');
+                $normalized = ltrim($normalized, '/');
                 if ($normalized === '' || str_contains($normalized, '../')) {
                     continue;
                 }
@@ -355,25 +440,39 @@ class Updater
                 $destPath = BVLOG_ROOT . '/' . $normalized;
 
                 if (str_ends_with($normalized, '/')) {
-                    if (!is_dir($destPath)) {
-                        @mkdir($destPath, 0755, true);
+                    if (!is_dir($destPath) && !@mkdir($destPath, 0755, true) && !is_dir($destPath)) {
+                        throw new RuntimeException('Dizin oluşturulamadı: ' . $normalized);
                     }
                 } else {
                     $parentDir = dirname($destPath);
-                    if (!is_dir($parentDir)) {
-                        @mkdir($parentDir, 0755, true);
+                    if (!is_dir($parentDir) && !@mkdir($parentDir, 0755, true) && !is_dir($parentDir)) {
+                        throw new RuntimeException('Üst dizin oluşturulamadı: ' . $normalized);
                     }
 
                     $stream = $zip->getStream($entryName);
-                    if ($stream) {
-                        $outFp = @fopen($destPath, 'wb');
-                        if ($outFp) {
-                            stream_copy_to_stream($stream, $outFp);
-                            fclose($outFp);
-                            $updatedFilesCount++;
-                        }
-                        fclose($stream);
+                    if ($stream === false) {
+                        throw new RuntimeException('Arşiv dosyası okunamadı: ' . $normalized);
                     }
+
+                    $outFp = @fopen($destPath, 'wb');
+                    if ($outFp === false) {
+                        fclose($stream);
+                        throw new RuntimeException('Hedef dosya yazılamadı: ' . $normalized);
+                    }
+
+                    $copied = stream_copy_to_stream($stream, $outFp);
+                    fclose($outFp);
+                    fclose($stream);
+
+                    if ($copied === false) {
+                        throw new RuntimeException('Dosya içeriği yazılamadı: ' . $normalized);
+                    }
+
+                    if (str_ends_with(strtolower($destPath), '.php') && function_exists('opcache_invalidate')) {
+                        @opcache_invalidate($destPath, true);
+                    }
+
+                    $updatedFilesCount++;
                 }
             }
             $zip->close();
@@ -389,20 +488,14 @@ class Updater
         // Geçici ZIP dosyasını temizle
         @unlink($tempZip);
 
-        // 6. Veritabanını ve şemayı yeni sürüme yükselt
-        try {
-            Migrator::checkAndUpgrade($targetVersion, $force);
-        } catch (Throwable $e) {
-            // Migrator logu zaten Core\Migrator içinde tutuluyor
-        }
-
-        // 7. Önbellekleri ve OPcache'i temizle
+        // 6. Önbellekleri ve OPcache'i Migrator çalışmadan ÖNCE temizle
         @unlink(self::CACHE_FILE);
 
         $cacheFiles = glob(BVLOG_ROOT . '/storage/cache/*');
         if (is_array($cacheFiles)) {
             foreach ($cacheFiles as $cf) {
-                if (is_file($cf) && !str_ends_with($cf, '.gitkeep')) {
+                $base = basename($cf);
+                if (is_file($cf) && $base !== '.gitkeep' && $base !== '.htaccess') {
                     @unlink($cf);
                 }
             }
@@ -416,6 +509,32 @@ class Updater
 
         if (function_exists('opcache_reset')) {
             @opcache_reset();
+        }
+
+        // 7. Veritabanını ve şemayı yeni sürüme yükselt
+        // Eğer Migrator sınıfı bu istekte zaten belleğe yüklenmişse eski kod çalışmasın diye
+        // burada çalıştırılmaz; db_version/db_schema_revision korunur ve bir sonraki istek yeni Migrator'ı çalıştırır.
+        $migratorAlreadyLoaded = class_exists(Migrator::class, false);
+        if (!$migratorAlreadyLoaded) {
+            $migratorFile = BVLOG_ROOT . '/core/Migrator.php';
+            if (is_file($migratorFile)) {
+                require_once $migratorFile;
+            }
+
+            try {
+                $ok = Migrator::checkAndUpgrade($targetVersion, $force, true);
+                if (!$ok) {
+                    return [
+                        'success' => false,
+                        'error'   => 'Dosyalar güncellendi ancak veritabanı şeması yükseltilemedi.',
+                    ];
+                }
+            } catch (Throwable $e) {
+                return [
+                    'success' => false,
+                    'error'   => 'Dosyalar güncellendi ancak veritabanı şeması yükseltilemedi: ' . $e->getMessage(),
+                ];
+            }
         }
 
         // 8. İşlemi logla
@@ -493,8 +612,14 @@ class Updater
                 $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 fclose($fp);
 
-                if ($success && $httpCode === 200 && is_file($destPath) && filesize($destPath) > 10000) {
+                clearstatcache(true, $destPath);
+                $size = is_file($destPath) ? filesize($destPath) : false;
+                if ($success && $httpCode === 200 && $size !== false && $size >= 10000) {
                     return true;
+                }
+
+                if (is_file($destPath)) {
+                    @unlink($destPath);
                 }
             }
         }
@@ -515,15 +640,22 @@ class Updater
         $in = @fopen($url, 'rb', false, $ctx);
         if ($in) {
             $out = @fopen($destPath, 'wb');
+            $copied = false;
             if ($out) {
-                stream_copy_to_stream($in, $out);
+                $copied = stream_copy_to_stream($in, $out) !== false;
                 fclose($out);
             }
             fclose($in);
 
-            if (is_file($destPath) && filesize($destPath) > 10000) {
+            clearstatcache(true, $destPath);
+            $size = is_file($destPath) ? filesize($destPath) : false;
+            if ($copied && $size !== false && $size >= 10000) {
                 return true;
             }
+        }
+
+        if (is_file($destPath)) {
+            @unlink($destPath);
         }
 
         return false;
