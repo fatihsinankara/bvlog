@@ -50,7 +50,7 @@ use Core\View;
                 <?php $isCurrent = !empty($activeCategory) && (int) $activeCategory['id'] === (int) $cat['id']; ?>
                 <a href="<?= e(url('/category/' . $cat['slug'])) ?>"
                    class="px-2.5 py-1 rounded transition-colors <?= $isCurrent ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800' ?>">
-                    #<?= e($cat['name']) ?> <span class="text-[10px] opacity-60">(<?= (int) ($cat['posts_count'] ?? 0) ?>)</span>
+                    #<?= e($cat['name']) ?> <span class="text-[10px] opacity-60">(<?= (int) ($cat['post_count'] ?? 0) ?>)</span>
                 </a>
             <?php endforeach; ?>
         </div>
