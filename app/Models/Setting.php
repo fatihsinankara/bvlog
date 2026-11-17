@@ -35,6 +35,7 @@ class Setting extends Model
         'cron_token',
         'cache_last_cleared_at',
         'db_version',
+        'db_schema_revision',
     ];
 
     public static function loadAll(): array
