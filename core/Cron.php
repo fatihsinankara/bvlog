@@ -102,7 +102,7 @@ class Cron
                 }
                 return [
                     'affected' => 0,
-                    'message'  => 'Sistem güncel (v' . ($info['current_version'] ?? '1.3.3') . ').',
+                    'message'  => 'Sistem güncel (v' . ($info['current_version'] ?? '1.3.4') . ').',
                 ];
             },
         ]);
@@ -429,8 +429,10 @@ class Cron
         $cronFile = str_replace('\\', '/', BVLOG_ROOT) . '/cron.php';
 
         $phpCli = self::detectPhpCliBinary();
-        $curl = 'curl -fsS -H ' . escapeshellarg('X-Cron-Token: ' . $token) . ' ' . escapeshellarg($cronUrl) . ' >/dev/null 2>&1';
-        $wget = 'wget -q -O - --header=' . escapeshellarg('X-Cron-Token: ' . $token) . ' ' . escapeshellarg($cronUrl) . ' >/dev/null 2>&1';
+        $headerArg = self::quoteShellArg('X-Cron-Token: ' . $token);
+        $urlArg = self::quoteShellArg($cronUrl);
+        $curl = 'curl -fsS -H ' . $headerArg . ' ' . $urlArg . ' >/dev/null 2>&1';
+        $wget = 'wget -q -O - --header=' . $headerArg . ' ' . $urlArg . ' >/dev/null 2>&1';
 
         return [
             'php_binary'   => $phpCli,
@@ -476,6 +478,25 @@ class Cron
         }
 
         return PHP_OS_FAMILY === 'Windows' ? 'php' : '/usr/local/bin/php';
+    }
+
+    /**
+     * Paylaşımlı hostinglerde `escapeshellarg` fonksiyonu `disable_functions` ile
+     * kapalı olabileceği için güvenli kabuk (shell) argümanı kaçışlama yedeği sağlar.
+     */
+    public static function quoteShellArg(string $value, bool $allowNative = true): string
+    {
+        if ($allowNative && function_exists('escapeshellarg')) {
+            return \escapeshellarg($value);
+        }
+
+        $clean = str_replace("\0", '', $value);
+        if (PHP_OS_FAMILY === 'Windows') {
+            $clean = str_replace(['%', '!', '"'], [' ', ' ', '\\"'], $clean);
+            return '"' . $clean . '"';
+        }
+
+        return "'" . str_replace("'", "'\\''", $clean) . "'";
     }
 
     public static function formatTriggerLabel(?string $trigger): string
