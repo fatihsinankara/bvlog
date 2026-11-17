@@ -121,5 +121,16 @@ foreach (array_unique($viewFiles) as $viewFile) {
 }
 check($unqualified === [], 'views do not call unimported classes' . ($unqualified ? ' (' . implode(', ', $unqualified) . ')' : ''));
 
+// Paylasimli hostinglerde escapeshellarg() kapali olabilir; Cron komut uretimi yedek kacislamaya dusmeli.
+$cronSrc = (string) file_get_contents(BVLOG_ROOT . '/core/Cron.php');
+check(
+    !preg_match('/(?<!\\\\)\bescapeshellarg\s*\(/', $cronSrc) && str_contains($cronSrc, 'self::quoteShellArg('),
+    'Core\Cron uses quoteShellArg() instead of unqualified escapeshellarg()'
+);
+check(
+    Core\Cron::quoteShellArg("a'b\0c", false) === "'a'\\''bc'",
+    'Core\Cron::quoteShellArg() quotes single quotes and strips null bytes without native escapeshellarg'
+);
+
 echo $failed === 0 ? "ALL PASSED\n" : "{$failed} FAILED\n";
 exit($failed === 0 ? 0 : 1);
